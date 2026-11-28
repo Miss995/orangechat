@@ -70,8 +70,27 @@ data class Conversation(
         // 改成按 id 找家：命中的回它自己那格（两边条数不等也不会互相带歪）；
         // 找不到的（真·新消息）紧跟在上一条之后插一格。
         val idToNode = HashMap<String, Int>()
+        // 【同 id 撞车 · 2026-11-28】原写法是直接赋值：同一个消息 id 若出现在两格里，
+        // 后一个会静默顶掉前一个。于是更新只落在"后出现"的那格，原位置那条停在旧内容上
+        // （界面上就是同一句出现两次、内容还不一样）。
+        // 现在改成保留第一个（格里是按时间排的，第一个才是原位），并把撞车记下来打日志。
+        val dupIds = LinkedHashSet<String>()
         messageNodes.forEachIndexed { i, node ->
-            node.messages.forEach { m -> idToNode[m.id.toString()] = i }
+            node.messages.forEach { m ->
+                val key = m.id.toString()
+                val prev = idToNode.put(key, i)
+                if (prev != null && prev != i) {
+                    dupIds.add(key)
+                    idToNode[key] = prev
+                }
+            }
+        }
+        if (dupIds.isNotEmpty()) {
+            AppLogBuffer.log(
+                "ConvUpd",
+                "DUPBYID nodes=${messageNodes.size} dup=${dupIds.size} ids=" +
+                    dupIds.take(5).joinToString(",") { it.take(8) }
+            )
         }
 
         val newNodes = messageNodes.toMutableList()
