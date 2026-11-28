@@ -1034,7 +1034,8 @@ class ChatService(
 
         // 等待当前正在进行的生成任务（如果有）先完全结束，再追加这条主动消息。
         // 原因：主生成流程会按 index 位置往它自己的消息节点写入流式增量内容
-        // (Conversation.updateCurrentMessages 是按位置对齐的，不认节点归属)。
+        // (注：2026-10-08 之前的 updateCurrentMessages 是按位置对齐、不认节点归属的，
+        //  之后已改成按 id 找家。下面说的是改动之前的行为。)
         // 如果不等待，这里基于当下状态追加的新节点会占据下一个 index 位置，
         // 导致主生成流程后续到达的 chunk 被错误地合并进这条主动消息节点里，
         // 表现为消息分支 <2/2> 错乱、内容被覆盖。
@@ -2009,7 +2010,7 @@ addAll(localTools.getTools(assistant.localTools, me.rerere.rikkahub.data.ai.tool
                         }
                         val __tC = System.currentTimeMillis()
                         // 【条数对账 · 2026-10-05】插话错位调查（宝报"第二次请求之后，4 点之前的历史全被标了 2/2"）。
-                        // updateCurrentMessages 是"按位置对齐"的：两边条数一旦对不上，
+                        // updateCurrentMessages 当时是"按位置对齐"的（2026-10-08 已改成按 id 找家）：两边条数一旦对不上，
                         // 后面的格全部串位、每格都塞一份副本 → 整段历史长出 <2/2>。
                         // 这里只报"合回后的条数 vs 会话格数"，差多少一眼看出错位的起点。
                         if (patchedMessages.size != currentConversationForChunk.messageNodes.size) {
@@ -3093,7 +3094,8 @@ addAll(localTools.getTools(assistant.localTools, me.rerere.rikkahub.data.ai.tool
         val out = mutableListOf<UIMessage>()
         // 【合回补全 · 2026-10-02】上一版只合了"宝那句"，把切出来的**后半截**漏在外面当独立一条。
         // 后果（STRAY 日志实录）：会话里那条是 1 条、回来却是 2 条 → 列表比节点树多 1 →
-        // updateCurrentMessages 按位置对齐时整体错位一格 → 每条消息都长出 <2/2> 分支。
+        // updateCurrentMessages 当时按位置对齐，会整体错位一格 → 每条消息都长出 <2/2> 分支
+        // （2026-10-08 已改成按 id 找家，这段记录留作历史）。
         // 每插一次话欠 1 条，攒起来就是"整段历史全有版本"。所以后半截也得并回去。
         var justMerged = false
         var mergedCount = 0
