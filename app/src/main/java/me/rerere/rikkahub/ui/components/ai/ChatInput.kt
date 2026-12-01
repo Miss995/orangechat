@@ -2509,8 +2509,8 @@ private fun TextInputRow(
             placeholder = {
                 // 【打印机外观 2026-10-18】占位字淡一点，像屏上没点亮的像素
                 Text(
-                    // 【跟小猫说话 · 2026-11-09 19:55 宝："把那个输入的默认文字改成跟小猫说话"】
-                    text = if (glassMode) "跟小猫说话" else stringResource(R.string.chat_input_placeholder),
+                    // 【跟小猫说话 · 2026-11-09 19:55 宝："把那个输入的默认文字改成跟小猫说话" ｜ 2026-12-02 00:10 补：之前只改了玻璃模式，打印机模式还在读资源，现在全模式统一】
+                    text = "跟小猫说话",
                     color = if (glassMode) Color.Black.copy(alpha = 0.45f)
                             else Color(0xFF7FFFA8).copy(alpha = 0.35f),
                 )
@@ -2666,7 +2666,7 @@ private fun FullScreenEditor(
                             .fillMaxSize(),
                         shape = RoundedCornerShape(32.dp),
                         placeholder = {
-                            Text(stringResource(R.string.chat_input_placeholder))
+                            Text("跟小猫说话")
                         },
                         colors = TextFieldDefaults.colors().copy(
                             unfocusedIndicatorColor = Color.Transparent,
