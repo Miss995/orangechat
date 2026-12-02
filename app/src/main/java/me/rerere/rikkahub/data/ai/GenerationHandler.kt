@@ -216,9 +216,14 @@ class GenerationHandler(
 
         var recallGatePassed = false
  
-        // 【正文空重试 2026-09-12 宝拍板】模型只出思考、没出正文（text=0）时自动重发一次。
-        // 整个生成流程只重试一次；重试还失败就保持原样（走兜底显示思考链）。
-        var emptyTextRetried = false
+        // 【正文空重试 2026-09-12 宝拍板 / 2026-12-02 改成分两级】
+        // 模型只出思考、没出正文（text=0）时自动重发，最多两次：
+        //   第 1 次 = 正常重试（带补发提示，历史思考链照旧带）；
+        //   第 2 次 = 摘掉历史思考链再试（宝 2026-12-02 定：先给最小代价试一次，不行再动大的）。
+        // 两次都空就写一条占位，让宝一眼看出是坏的。
+        var emptyTextRetryCount = 0
+        // 【2026-12-02】下一次请求要不要摘掉历史思考链（只在第 2 次重试时置 true）。
+        var emptyTextRetryNoReasoning = false
         // 【2026-11-24 B】重试那次请求带一句"补发提示"（走 pluginPromptInjections 通道进 system，
         // 不造用户消息、不落库）。只在空正文重试时置 true。
         var emptyTextRetryHint = false
@@ -404,6 +409,7 @@ class GenerationHandler(
                     tools = toolsInternal,
                     memories = memories ?: emptyList(),
                     stream = assistant.streamOutput,
+                    reasoningDepthOverride = if (emptyTextRetryNoReasoning) 0 else null,
                     processingStatus = processingStatus,
                     conversationSystemPrompt = conversationSystemPrompt,
                     workspaceCwd = workspaceCwd,
@@ -487,11 +493,11 @@ class GenerationHandler(
                     // 所以：第一次空 → 只标记，交给下面自动重试（带补发提示）；
                     // 重试还空 → 留一条明确的占位，让宝一眼看出是坏的。
                     if (textLen == 0 && reasoningLen > 0 && !hasPendingTools) {
-                        if (!emptyTextRetried) {
-                            AppLogBuffer.log("GEN_RESULT", "text=0 不捞兜底（思考里没有正文），准备带提示重试")
+                        if (emptyTextRetryCount < 2) {
+                            AppLogBuffer.log("GEN_RESULT", "text=0 不捞兜底（思考里没有正文），准备第 ${emptyTextRetryCount + 1} 次重试")
                             fallbackUsed = true
                         } else {
-                            AppLogBuffer.log("GEN_RESULT", "text=0 重试后仍空 -> 写占位")
+                            AppLogBuffer.log("GEN_RESULT", "text=0 两次重试后仍空 -> 写占位")
                             messages = messages.slice(0 until messages.lastIndex) + lastMsg.copy(
                                 parts = lastMsg.parts + UIMessagePart.Text("（这条没出来，重试也是空的。）")
                             )
@@ -506,10 +512,17 @@ class GenerationHandler(
                     // fallbackUsed = 模型只出了思考、没出正文（这一轮走了上面的兜底）。
                     // 这时自动重发一次：重试成功就是正常回复；还失败就保持原样（显示思考链兜底）。
                     // 【2026-09-27 补】再加一道：本回合调过工具就不重发（见 anyToolCallThisTurn）。
-                    if (fallbackUsed && !emptyTextRetried && !anyToolCallThisTurn) {
-                        emptyTextRetried = true
+                    if (fallbackUsed && emptyTextRetryCount < 2 && !anyToolCallThisTurn) {
+                        emptyTextRetryCount++
                         emptyTextRetryHint = true
-                        AppLogBuffer.log("GEN_RESULT", "text=0 自动重试一次（带补发提示，原地清空重写）")
+                        // 【2026-12-02 宝定的】第 2 次重试才摘历史思考链，第 1 次照常。
+                        emptyTextRetryNoReasoning = emptyTextRetryCount >= 2
+                        AppLogBuffer.log(
+                            "GEN_RESULT",
+                            "text=0 第 ${emptyTextRetryCount} 次重试" +
+                                (if (emptyTextRetryNoReasoning) "（摘掉历史思考链 + 补发提示，原地清空重写）"
+                                 else "（正常重试，带补发提示，原地清空重写）")
+                        )
                         // 【正文空重试 · 2026-10-08 修】原来这里把最后一条整个切掉（slice 掉），
                         // 重发时 handleMessageChunk 看到最后一条是 user → 判定 role 不同 →
                         // 另开一条 assistant（新 id）→ 会话里就多出一条。
@@ -706,6 +719,9 @@ class GenerationHandler(
         tools: List<Tool>,
         memories: List<AssistantMemory>,
         stream: Boolean,
+        // 【正文空重试 · 2026-12-02 宝定的第二级】非 null 时覆盖 assistant.reasoningContextDepth
+        //（第 2 次重试传 0 = 历史思考链全摘掉，只影响这一次请求）。null = 照 assistant 自己的设置。
+        reasoningDepthOverride: Int? = null,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         conversationSystemPrompt: String? = null,
         workspaceCwd: String? = null,
@@ -1192,7 +1208,11 @@ class GenerationHandler(
         // 动机两条：①思考链是请求体里最占地方的两类之一（另一类是工具结果），摘掉省 token；
         // ②长回合里猫会被自己前面绕圈的思考形状带偏，摘掉旧的等于自动把形状洗掉。
         // 规则跟图片瘦身同一把尺子，只是单位是"消息条数"（-1=全带，0=全不带，N=最近 N 条）。
-        finalMessages = slimHistoricalReasoning(finalMessages, assistant.reasoningContextDepth)
+        // 【2026-12-02】正文空重试第 2 次：override 成 0，历史思考链全摘（只影响这一次请求）。
+        finalMessages = slimHistoricalReasoning(
+            finalMessages,
+            reasoningDepthOverride ?: assistant.reasoningContextDepth
+        )
 
         var messages: List<UIMessage> = messages
         val params = TextGenerationParams(
