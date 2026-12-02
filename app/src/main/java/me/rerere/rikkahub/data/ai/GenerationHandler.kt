@@ -337,6 +337,7 @@ class GenerationHandler(
                     memories = memories ?: emptyList(),
                     stream = assistant.streamOutput,
                     reasoningDepthOverride = if (emptyTextRetryNoReasoning) 0 else null,
+                    pendingInterjections = pendingInterjections,
                     processingStatus = processingStatus,
                     conversationSystemPrompt = conversationSystemPrompt,
                     workspaceCwd = workspaceCwd,
@@ -649,6 +650,8 @@ class GenerationHandler(
         // 【正文空重试 · 2026-12-02 宝定的第二级】非 null 时覆盖 assistant.reasoningContextDepth
         //（第 2 次重试传 0 = 历史思考链全摘掉，只影响这一次请求）。null = 照 assistant 自己的设置。
         reasoningDepthOverride: Int? = null,
+        // 【插话补一刀 · 2026-12-02】发请求前再看一眼队列（取即清空，跟 generateText 那边同一个 lambda）。
+        pendingInterjections: (() -> List<UIMessage>)? = null,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         conversationSystemPrompt: String? = null,
         workspaceCwd: String? = null,
