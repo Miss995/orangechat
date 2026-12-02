@@ -258,82 +258,9 @@ class GenerationHandler(
             // 【插话搭车 · 2026-09-30 宝的方案】每步开始前取一次排队中的用户消息。
             // 取到就并进这一步的请求：宝插的话跟着猫的下一口气走，不用等整轮跑完另开一轮。
             // 取的动作由提供方清空（remove），所以同一句不会被并进第二步。
+            // 【2026-12-02】合并逻辑抽成 mergeInterjections：发请求前那道"补一刀"也调它。
             pendingInterjections?.invoke()?.takeIf { it.isNotEmpty() }?.let { extra ->
-                // 【插话定位 · 2026-09-30】给"搭车这一刻的最后一个 part"打记号，再补一个空 Text 当隔断。
-                // 猫接下来写的正文会被追加进"最后一个 Text part"（见 Message.kt 的流式累加），
-                // 不隔断的话插话前后的正文会并成一段，显示层就没法把宝的话夹在中间。
-                // 隔断之后：正文A｜（宝的话）｜正文B，三段天然分开，显示层扫到 metadata 里的
-                // interject 标记，就知道宝的话该画在这一段后面。
-                val interjectIds = extra.map { it.id.toString() }
-                val lastAssistantIndex = messages.indexOfLast { it.role == MessageRole.ASSISTANT }
-                if (lastAssistantIndex >= 0) {
-                    val lastAssistant = messages[lastAssistantIndex]
-                    if (lastAssistant.parts.isNotEmpty()) {
-                        val parts = lastAssistant.parts.toMutableList()
-                        val anchor = parts[parts.lastIndex]
-                        anchor.metadata = buildJsonObject {
-                            anchor.metadata?.forEach { (key, value) -> put(key, value) }
-                            put("interjectAnchor", interjectIds.joinToString(","))
-                        }
-                        parts.add(UIMessagePart.Text(""))
-                        messages = messages.toMutableList().also {
-                            it[lastAssistantIndex] = lastAssistant.copy(parts = parts)
-                        }
-                        AppLogBuffer.log(
-                            "Interject",
-                            "anchor: marked part[${parts.size - 2}] of assistant#${lastAssistantIndex}, ids=${interjectIds.joinToString(",")}"
-                        )
-                    }
-                }
-                // 【搭车的话补标 · 2026-10-04 宝实测】collapseInterjections 第一道门要求
-                // "列表里有带 interject 标的 USER"；搭车这条原来是把 extra 原样并进去、没打标，
-                // 于是那道门直接关掉，回来的"下半段"认不出该并回去 → 独立成条
-                //（宝截图：一次回复被拆成上下两条、中间还插个思考块，很突兀）。
-                // 这里在并进请求前把标打上；metadata 不进 API 请求体，只在本地的流式列表里活着，
-                // 正好是 collapse 要认的那份。
-                val taggedExtra = extra.map { m ->
-                    m.copy(parts = m.parts.map { part ->
-                        val base = part.metadata
-                        val meta = buildJsonObject {
-                            base?.forEach { (k, v) -> put(k, v) }
-                            put("interject", JsonPrimitive(true))
-                        }
-                        when (part) {
-                            is UIMessagePart.Text -> part.copy(metadata = meta)
-                            is UIMessagePart.Image -> part.copy(metadata = meta)
-                            else -> part
-                        }
-                    })
-                }
-                // 【去重 · 2026-10-06 宝截图为证】请求体里出现过两条一模一样的 user（53/54 相邻）。
-                // 她那条插话既在会话消息列表里（sendMessage 存的那份），又被这里 + taggedExtra
-                // 加了一遍 —— 同一条 id 出现两次。先按 id 把列表里已有的摘掉，再统一加 tagged。
-                val extraIds = extra.map { it.id }.toSet()
-                // 【抓鬼 · 2026-10-06】插话在请求里出现两份（点一次也这样）。这里 extra 已经
-                // 在手里，不再消费队列。照一眼：列表里有没有"和它文本一样"的 USER，各自的完整 id。
-                run {
-                    val texts = extra.map { m ->
-                        m.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }.trim()
-                    }.toSet()
-                    val hits = messages.mapIndexedNotNull { idx, m ->
-                        if (m.role != MessageRole.USER) null
-                        else {
-                            val t = m.parts.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }.trim()
-                            if (t in texts) "  #$idx id=${m.id} ij=${m.parts.any { pt -> pt.metadata?.containsKey("interject") == true }}" else null
-                        }
-                    }
-                    AppLogBuffer.log(
-                        "Interject",
-                        "GHOST extra=[${extra.joinToString("; ") { it.id.toString() }}] sameInList=${hits.size}\n" +
-                            hits.joinToString("\n")
-                    )
-                }
-                val before = messages.size
-                messages = messages.filterNot { it.id in extraIds } + taggedExtra
-                AppLogBuffer.log(
-                    "Interject",
-                    "ride: merged ${extra.size} pending user message(s) into step #$stepIndex (tagged) dedup=${before - messages.size + taggedExtra.size}"
-                )
+                messages = mergeInterjections(messages, extra, "step #$stepIndex")
             }
             memTrace("2-step$stepIndex", messages)
             Log.i(TAG, "streamText: start step #$stepIndex (${model.id})")
@@ -1214,6 +1141,15 @@ class GenerationHandler(
             reasoningDepthOverride ?: assistant.reasoningContextDepth
         )
 
+        // 【插话补一刀 · 2026-12-02 宝提】拼请求这一路（记忆召回、transformers）要几秒，
+        // 宝在这几秒里插的话赶不上"每步开头"那一次取；漏掉的会掉到收尾、被当成新回合
+        //（2026-10-13 那次的"尾标强制分手"）。所以发请求之前再看一眼队列：有就带进这一次请求。
+        // 合并规则跟搭车那条一模一样（打 interjectAnchor + interject 标），否则显示层认不出来。
+        pendingInterjections?.invoke()?.takeIf { it.isNotEmpty() }?.let { late ->
+            AppLogBuffer.log("Interject", "late-ride: 发请求前又取到 ${late.size} 条，补进 finalMessages")
+            finalMessages = mergeInterjections(finalMessages, late, "pre-send")
+        }
+
         var messages: List<UIMessage> = messages
         val params = TextGenerationParams(
             model = model,
@@ -1612,6 +1548,72 @@ private fun msgEpochSecond(msg: UIMessage): Long? = runCatching {
  * 规则（宝 2026-09-29 定的）：**最近一组（contextGroupSize 条）之内的图不换，超过一组的换占位**——
  * 跟窗口裁剪用同一把尺子；她同一个回合发的图一定落在最后一组里，所以一次发几张都带得全。
  */
+/**
+ * 【插话搭车 · 2026-12-02 抽出来复用】把队列里的插话并进给定消息列表，返回新列表。
+ *
+ * 两件事缺一不可：
+ *  ① 给"搭车这一刻的最后一个 part"打 interjectAnchor 记号，再补一个空 Text 当隔断——
+ *     猫接下来写的正文会被追加进"最后一个 Text part"，不隔断的话插话前后的正文会并成一段，
+ *     显示层就没法把宝的话夹在中间（正文A｜宝的话｜正文B，三段天然分开）。
+ *  ② 给插话本身打 interject 标——collapseInterjections 第一道门认这个；不打标的话
+ *     回来的那一半会被当成新回合、独立成条（2026-10-04 宝实测：一次回复被拆成上下两条）。
+ *
+ * where 只用于日志（"step #2" / "pre-send"），区分是哪一处取的。
+ */
+private fun mergeInterjections(
+    messages: List<UIMessage>,
+    extra: List<UIMessage>,
+    where: String
+): List<UIMessage> {
+    var out = messages
+    val interjectIds = extra.map { it.id.toString() }
+    val lastAssistantIndex = out.indexOfLast { it.role == MessageRole.ASSISTANT }
+    if (lastAssistantIndex >= 0) {
+        val lastAssistant = out[lastAssistantIndex]
+        if (lastAssistant.parts.isNotEmpty()) {
+            val parts = lastAssistant.parts.toMutableList()
+            val anchor = parts[parts.lastIndex]
+            anchor.metadata = buildJsonObject {
+                anchor.metadata?.forEach { (key, value) -> put(key, value) }
+                put("interjectAnchor", interjectIds.joinToString(","))
+            }
+            parts.add(UIMessagePart.Text(""))
+            out = out.toMutableList().also {
+                it[lastAssistantIndex] = lastAssistant.copy(parts = parts)
+            }
+            AppLogBuffer.log(
+                "Interject",
+                "anchor($where): marked part[${parts.size - 2}] of assistant#${lastAssistantIndex}, ids=${interjectIds.joinToString(",")}"
+            )
+        }
+    }
+    // 搭车的话必须补标，否则 collapse 那道门直接关掉。
+    val taggedExtra = extra.map { m ->
+        m.copy(parts = m.parts.map { part ->
+            val base = part.metadata
+            val meta = buildJsonObject {
+                base?.forEach { (k, v) -> put(k, v) }
+                put("interject", JsonPrimitive(true))
+            }
+            when (part) {
+                is UIMessagePart.Text -> part.copy(metadata = meta)
+                is UIMessagePart.Image -> part.copy(metadata = meta)
+                else -> part
+            }
+        })
+    }
+    // 去重（2026-10-06 宝截图为证：请求体里出现过两条一模一样的 user）：
+    // 她那条插话既可能在会话列表里，又被这里加一遍 —— 先按 id 摘掉已有的，再统一加 tagged。
+    val extraIds = extra.map { it.id }.toSet()
+    val before = out.size
+    out = out.filterNot { it.id in extraIds } + taggedExtra
+    AppLogBuffer.log(
+        "Interject",
+        "ride($where): merged ${extra.size} pending user message(s) (tagged) dedup=${before - out.size + taggedExtra.size}"
+    )
+    return out
+}
+
 /**
  * 【思考链瘦身 · 2026-10-05】把"最近 keepRecent 条消息"之外的 Reasoning part 全部摘掉。
  *
