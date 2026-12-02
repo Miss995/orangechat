@@ -1146,7 +1146,7 @@ class GenerationHandler(
         //（2026-10-13 那次的"尾标强制分手"）。所以发请求之前再看一眼队列：有就带进这一次请求。
         // 合并规则跟搭车那条一模一样（打 interjectAnchor + interject 标），否则显示层认不出来。
         pendingInterjections?.invoke()?.takeIf { it.isNotEmpty() }?.let { late ->
-            AppLogBuffer.log("Interject", "late-ride: 发请求前又取到 ${late.size} 条，补进 finalMessages")
+            AppLogBuffer.log("Interject", "late-ride: 发请求前又取到 ${late.size} 条，补进本次请求")
             finalMessages = mergeInterjections(finalMessages, late, "pre-send")
         }
 
@@ -1605,11 +1605,25 @@ private fun mergeInterjections(
     // 去重（2026-10-06 宝截图为证：请求体里出现过两条一模一样的 user）：
     // 她那条插话既可能在会话列表里，又被这里加一遍 —— 先按 id 摘掉已有的，再统一加 tagged。
     val extraIds = extra.map { it.id }.toSet()
-    val before = out.size
-    out = out.filterNot { it.id in extraIds } + taggedExtra
+    val deduped = out.filterNot { it.id in extraIds }
+    // 【2026-12-02 宝纠正】"以下是系统消息注入"（【当前时间】【时刻感】【背景补充】）必须留在最末尾——
+    // 它是离生成最近的那一条。插话要排在它**前面**，否则时间关系倒过来：
+    // 宝的话会变成"猫说完之后才到的"，而那一刻其实还没开始说。
+    val injectIdx = deduped.indexOfLast { m ->
+        m.role == MessageRole.USER &&
+            m.parts.filterIsInstance<UIMessagePart.Text>()
+                .joinToString("") { it.text }
+                .startsWith("以下是系统消息注入")
+    }
+    out = if (injectIdx >= 0) {
+        deduped.take(injectIdx) + taggedExtra + deduped.drop(injectIdx)
+    } else {
+        deduped + taggedExtra
+    }
     AppLogBuffer.log(
         "Interject",
-        "ride($where): merged ${extra.size} pending user message(s) (tagged) dedup=${before - out.size + taggedExtra.size}"
+        "ride($where): ${extra.size} msg(s) -> " +
+            (if (injectIdx >= 0) "before system-inject #$injectIdx" else "appended to tail")
     )
     return out
 }
