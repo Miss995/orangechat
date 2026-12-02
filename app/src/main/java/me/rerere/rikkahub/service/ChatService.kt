@@ -1010,6 +1010,40 @@ class ChatService(
         }
     }
 
+    /**
+     * 【插话落位 · 2026-12-02 宝定的】请求还没发出去时插的话，当正常用户消息落进会话。
+     *
+     * 位置：最后一条 USER 节点后面（= 宝上一条消息之后、猫这条回复之前）——
+     * 这不是"收尾挂到猫回复末尾"那条路，两者位置相反，别混。
+     *
+     * 落完要从 interjectedMessages 里摘掉：它现在是正式消息了，收尾再挂一遍就重复。
+     */
+    private suspend fun landInterjectionsBeforeSend(
+        conversationId: Uuid,
+        landed: List<UIMessage>,
+    ) {
+        if (landed.isEmpty()) return
+        val session = getOrCreateSession(conversationId)
+        runCatching {
+            var insertAt = -1
+            session.saveMutex.withLock {
+                val cur = session.state.value
+                val nodes = cur.messageNodes.toMutableList()
+                val lastUserIdx = nodes.indexOfLast { it.currentMessage.role == MessageRole.USER }
+                insertAt = if (lastUserIdx >= 0) lastUserIdx + 1 else nodes.size
+                nodes.addAll(insertAt, landed.map { it.toMessageNode() })
+                val nc = cur.copy(messageNodes = nodes)
+                updateConversation(conversationId, nc)
+                saveConversation(conversationId, nc)
+            }
+            interjectedMessages[conversationId]?.removeAll { m -> landed.any { it.id == m.id } }
+            AppLogBuffer.log(
+                TAG,
+                "[Interject] land(before-send): ${landed.size} msg(s) -> node #$insertAt"
+            )
+        }.onFailure { Log.w(TAG, "interject: land-before-send failed", it) }
+    }
+
     // ---- 添加主动消息 ----
 
     fun addProactiveMessage(conversationId: Uuid, aiMessage: UIMessage) {
@@ -1613,6 +1647,10 @@ class ChatService(
                 hasPendingInterjections = {
                     pendingInterjections[conversationId]?.isNotEmpty() == true
                 },
+                // 【插话落位 · 2026-12-02 宝定的】请求还没发出去时插的话 → 当正常用户消息落进会话，
+                // 位置在"最后一条 USER 节点"后面（宝上一条消息之后、猫这条回复之前）。
+                // 它落了之后就有家，收尾那本账不会再把它挂到猫的回复末尾（两处位置不一样，别混）。
+                landInterjections = { landed -> landInterjectionsBeforeSend(conversationId, landed) },
                 // 【消息引用修复 · 2026-10-10 宝发现】被引原文从「整个会话」里找，不只在本次请求的那几十条里找。
                 // 病根：QuotedMessageTransformer 原来只在 messages 里找，而会话有几百条、请求只有最近 30 条
                 // → 被引那条一旦滚出请求范围，引用就哑了。（09-22 从 ChatService 挪进 transformer 时缩的范围）

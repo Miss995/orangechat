@@ -179,6 +179,8 @@ class GenerationHandler(
         // 把猫刚写的正文/思考/工具结果连同她的话一起带进下一次请求。
         // 这里只看不取 —— 真取的动作在每步开头那处（continue 回去自然被取走；取走即清空，不会空转）。
         hasPendingInterjections: (() -> Boolean)? = null,
+        // 【插话落位 · 2026-12-02 宝定的】请求还没发出去时插的话，落成正式用户消息（见 ChatService）。
+        landInterjections: (suspend (List<UIMessage>) -> Unit)? = null,
         // 【2026-09-24 召回留痕】把本次门控 / 拆词 / 命中数回传给上层（ChatService 补写到用户消息）
         onRecallDebug: ((String) -> Unit)? = null,
         // 【消息引用修复 · 2026-10-10 宝发现】按 id 从整个会话里找一条消息（见 TransformerContext.quotedLookup）。
@@ -338,6 +340,7 @@ class GenerationHandler(
                     stream = assistant.streamOutput,
                     reasoningDepthOverride = if (emptyTextRetryNoReasoning) 0 else null,
                     pendingInterjections = pendingInterjections,
+                    landInterjections = landInterjections,
                     processingStatus = processingStatus,
                     conversationSystemPrompt = conversationSystemPrompt,
                     workspaceCwd = workspaceCwd,
@@ -652,6 +655,9 @@ class GenerationHandler(
         reasoningDepthOverride: Int? = null,
         // 【插话补一刀 · 2026-12-02】发请求前再看一眼队列（取即清空，跟 generateText 那边同一个 lambda）。
         pendingInterjections: (() -> List<UIMessage>)? = null,
+        // 【插话落位 · 2026-12-02 宝定的】请求还没发出去时取到的插话，交给外部落成正式用户消息
+        //（位置在最后一条 USER 之后，不是挂到猫的回复末尾）。
+        landInterjections: (suspend (List<UIMessage>) -> Unit)? = null,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         conversationSystemPrompt: String? = null,
         workspaceCwd: String? = null,
@@ -1149,8 +1155,24 @@ class GenerationHandler(
         //（2026-10-13 那次的"尾标强制分手"）。所以发请求之前再看一眼队列：有就带进这一次请求。
         // 合并规则跟搭车那条一模一样（打 interjectAnchor + interject 标），否则显示层认不出来。
         pendingInterjections?.invoke()?.takeIf { it.isNotEmpty() }?.let { late ->
-            AppLogBuffer.log("Interject", "late-ride: 发请求前又取到 ${late.size} 条，补进本次请求")
-            finalMessages = mergeInterjections(finalMessages, late, "pre-send")
+            AppLogBuffer.log("Interject", "late-ride: 发请求前又取到 ${late.size} 条")
+            // 【插话落位 · 2026-12-02 宝定的】这时候请求还没发出去 → 它不当"插话"，当正常用户消息：
+            // 落进会话，位置在最后一条 USER 后面（宝上一条消息之后、猫这条回复之前）。
+            // 落了就有家，收尾那本账不会再把它挂到猫的回复末尾。
+            landInterjections?.invoke(late)
+            // 同时并进这一次请求（不然猫这一口还是看不到它）。不打 interject 标——
+            // 它是普通用户消息，不是要折叠进回复里的插话。
+            val injIdx = finalMessages.indexOfLast { m ->
+                m.role == MessageRole.USER &&
+                    m.parts.filterIsInstance<UIMessagePart.Text>()
+                        .joinToString("") { it.text }
+                        .startsWith("以下是系统消息注入")
+            }
+            finalMessages = if (injIdx >= 0) {
+                finalMessages.take(injIdx) + late + finalMessages.drop(injIdx)
+            } else {
+                finalMessages + late
+            }
         }
 
         var messages: List<UIMessage> = messages
