@@ -2357,6 +2357,11 @@ private fun TextInputRow(
     val watchingText = state.textContent.text.toString()
     var lastHintedText by remember { mutableStateOf("") }
     var lastHintAt by remember { mutableStateOf(0L) }
+    // 【插话提示换成浮层 · 2026-12-04 22:4x】宝："每次弹出来的时候会把我的输入框卡一下。"
+    // 真凶不是监听，是最后那句 toaster.show —— 应用级 Toast 一出来整页要重排，
+    // 而输入框是打印机那套（层数多、每层都要量尺寸），一重排就顿。
+    // 改成自己画的 Popup：它单独开一个窗口，不参与主布局测量，弹的时候下面一点不动。
+    var showInterjectHint by remember { mutableStateOf(false) }
     LaunchedEffect(watchingText) {
         if (watchingText.isBlank()) {
             lastHintedText = ""
@@ -2392,7 +2397,35 @@ private fun TextInputRow(
                 "InterjectHint",
                 "停手 len=$len preview=${watchingText.take(24)}"
             )
-            toaster.show("猫想在这儿插一句（测试）")
+            showInterjectHint = true   // 【2026-12-04】原来是 toaster.show，卡掉手感的元凶
+        }
+    }
+
+    // 【插话提示浮层 · 2026-12-04 22:4x】不占位置：Popup 是独立窗口，只画不测量。
+    // 飘在输入框上方，1.8 秒自己收。宝："我怀疑是他弹出的时候同时把什么东西卡到了" —— 猜对了。
+    if (showInterjectHint) {
+        LaunchedEffect(Unit) {
+            delay(1800L)
+            showInterjectHint = false
+        }
+        Popup(
+            alignment = Alignment.TopCenter,
+            offset = IntOffset(0, -140),
+            properties = PopupProperties(focusable = false, dismissOnClickOutside = false),
+            onDismissRequest = { showInterjectHint = false },
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF2B2723),
+                contentColor = Color(0xFFF3EFE8),
+                tonalElevation = 0.dp,
+            ) {
+                Text(
+                    text = "猫想在这儿插一句（测试）",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
     }
 
