@@ -78,6 +78,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -1325,50 +1326,10 @@ fun ChatInput(
                                     )
                                     }
                                 }
-                                // 【打印机外观】扫描线：细横纹，像真屏
-                                // 【玻璃模式不画 · 2026-11-09 19:55 宝："那个是当时写打印机的时候
-                                // 为了 LED 屏像一点加的那个线"】—— 猫先前把它认成玻璃边缘高光了，认错。
+                                // 【打印机外观】屏上那两层装饰：扫描线 + 斜向反光
+                                // 2026-12-05 搬进 LcdScreenOverlays() —— 它们只吃 Modifier、不碰状态
                                 if (!glassMode) {
-                                Canvas(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .clip(RoundedCornerShape(6.dp))
-                                ) {
-                                    val step = 3.dp.toPx()
-                                    var y = step
-                                    while (y < size.height) {
-                                        drawLine(
-                                            color = Color(0x12FFFFFF),
-                                            start = Offset(0f, y),
-                                            end = Offset(size.width, y),
-                                            strokeWidth = 1f,
-                                        )
-                                        y += step
-                                    }
-                                }
-                                }
-                                // 【打印机外观】斜向反光
-                                // 【玻璃模式不画 · 2026-11-09 20:13 宝："打字区域的背景有点雾"】
-                                // 就是这层：0x2EFFFFFF 到透明的一道 45° 白渐变，盖满整块。
-                                // 它在 LCD 上像屏幕反光，在玻璃上就是一层雾。猫先前把雾认成
-                                // App 的 Haze 磨砂了，改错了地方 —— 真正糊住字的是它。
-                                if (!glassMode) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(
-                                                    Color(0x2EFFFFFF),
-                                                    Color(0x0AFFFFFF),
-                                                    Color.Transparent,
-                                                ),
-                                                start = Offset(0f, 0f),
-                                                end = Offset(420f, 760f),
-                                            )
-                                        )
-                                )
+                                    LcdScreenOverlays()
                                 }
                             }
 
@@ -2892,4 +2853,51 @@ private fun QuoteFloatBar(
             }
         }
     }
+}
+
+
+/**
+ * LCD 屏上的两层装饰：扫描线 + 斜向反光 · 2026-12-05 从 ChatInput 里搬出来
+ *
+ * 为什么先搬它们：只吃 BoxScope（matchParentSize）和写死的颜色，不碰任何状态，
+ * 是那 2600 行里最容易整块搬走的一块。先用它验证"搬家不改变渲染"，再动大的。
+ */
+@Composable
+private fun BoxScope.LcdScreenOverlays() {
+    // 【打印机外观】扫描线：细横纹，像真屏
+    Canvas(
+        modifier = Modifier
+            .matchParentSize()
+            .clip(RoundedCornerShape(6.dp))
+    ) {
+        val step = 3.dp.toPx()
+        var y = step
+        while (y < size.height) {
+            drawLine(
+                color = Color(0x12FFFFFF),
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 1f,
+            )
+            y += step
+        }
+    }
+    // 【打印机外观】斜向反光
+    // 0x2EFFFFFF 到透明的一道 45 度白渐变，盖满整块。LCD 上像屏幕反光，玻璃上就是一层雾。
+    Box(
+        modifier = Modifier
+            .matchParentSize()
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0x2EFFFFFF),
+                        Color(0x0AFFFFFF),
+                        Color.Transparent,
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(420f, 760f),
+                )
+            )
+    )
 }
