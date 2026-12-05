@@ -337,6 +337,16 @@
         android:value="persistent floating ball" />
     </service>
 
+    <!-- 微信桥（2026-12-05）：企业微信的消息转进聊天，猫的回复再送回去 -->
+    <service
+      android:name=".data.service.WeworkBridgeService"
+      android:exported="false"
+      android:foregroundServiceType="specialUse">
+      <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="wework message bridge" />
+    </service>
+
     <!-- Supabase Sync Service -->
     <service
       android:name=".data.service.SupabaseSyncService"

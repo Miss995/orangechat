@@ -92,6 +92,7 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.isNotConfigured
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.service.FloatingBallService
+import me.rerere.rikkahub.data.service.WeworkBridgeService
 import me.rerere.rikkahub.data.service.FloatingPetService
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -287,6 +288,33 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         leadingContent = { Icon(HugeIcons.Settings03, null) },
                         supportingContent = { Text(stringResource(R.string.setting_page_display_setting_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_display_setting)) },
+                    )
+
+                    // 🟢 微信桥（2026-12-05）：企业微信里说的话转进聊天，猫的回复再送回去
+                    val wxContext = LocalContext.current
+                    val wxPrefs = remember {
+                        wxContext.getSharedPreferences("wework_bridge", Context.MODE_PRIVATE)
+                    }
+                    var wxOn by remember { mutableStateOf(wxPrefs.getBoolean("enabled", false)) }
+                    item(
+                        supportingContent = {
+                            Text("企业微信里发一句话，猫在聊天里接住；它说完再送回去")
+                        },
+                        headlineContent = { Text("微信桥") },
+                        trailingContent = {
+                            Switch(
+                                checked = wxOn,
+                                onCheckedChange = { enabled ->
+                                    wxPrefs.edit().putBoolean("enabled", enabled).apply()
+                                    wxOn = enabled
+                                    if (enabled) {
+                                        WeworkBridgeService.start(wxContext)
+                                    } else {
+                                        WeworkBridgeService.stop(wxContext)
+                                    }
+                                }
+                            )
+                        }
                     )
 
                     // 🟠 常驻悬浮球（2026-11-21）：当外部接收口，拖图直接存表情包
